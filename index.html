@@ -10254,6 +10254,875 @@ ${recentSnippets || '（暂无）'}
 
   ['vChat', 'vMoments', 'vPyq', 'vFeed', 'vCircle', 'vForum', 'vXApp', 'renderCurrentApp'].forEach(wrapRenderer);
   setTimeout(captureLiveState, 180);
+})(); 
+</script>
+<style>
+  /* 消除 iPhone 轻点聊天区时的系统灰色闪烁高亮 */
+  html, body, #appLayer, #appLayer * {
+    -webkit-tap-highlight-color: transparent !important;
+  }
+
+  /* 原地刷新（收发消息、点赞、评论）期间抑制旧消息重播 popIn 上跳动画 */
+  #appLayer.no-pop-flash,
+  #appLayer.no-pop-flash * {
+    animation: none !important;
+    transition: none !important;
+  }
+
+  /* 固定贴纸占位，杜绝重绘抖动 */
+  .dad-msg-sticker,
+  .wc-msg-sticker {
+    width: 118px;
+    height: 118px;
+    contain: layout paint;
+  }
+</style>
+<script>
+(function () {
+  if (window.__EXACT_CHAT_FIX_V4) return;
+  window.__EXACT_CHAT_FIX_V4 = true;
+
+  const safeEsc = s => (typeof esc === 'function' ? esc(s) : String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])));
+  const playTap = () => { try { if (typeof SFX !== 'undefined' && SFX.tap) SFX.tap(); } catch {} };
+  const playSoft = () => { try { if (typeof SFX !== 'undefined' && SFX.soft) SFX.soft(); } catch {} };
+  const showToast = msg => { try { if (typeof toast === 'function') toast(msg); } catch {} };
+
+  const DAD_TOKEN_RE = /\[\[DADSTK:([^\]]+)\]\]/g;
+  const DAD_TOKEN_TEST = /\[\[DADSTK:[^\]]+\]\]/;
+  const USER_STK_RE = /\[\[STICKER:([^\]]+)\]\]/g;
+  const USER_STK_TEST = /\[\[STICKER:[^\]]+\]\]/;
+  const MEDIA_RE = /\[\[MEDIA:([^\]]+)\]\]/g;
+  const MEDIA_TEST = /\[\[MEDIA:[^\]]+\]\]/;
+  const AI_STK_RE = /<<STK:\s*([a-zA-Z0-9_-]+)\s*>>/g;
+  const AI_STK_TEST = /<<STK:\s*[a-zA-Z0-9_-]+\s*>>/;
+  const ANY_STK_RE = /\[\[(DADSTK|STICKER):([^\]]+)\]\]/g;
+
+  // =========================================================================
+  // 一、完整内置小兔贴纸（12枚）+ 迟川无眼镜黑猫贴纸（12枚）供 0ms 同步渲染
+  // =========================================================================
+  function makeBunnySvg(face, deco, caption, bg = '#fff4f8') {
+    return `<svg viewBox="0 0 140 140" xmlns="http://www.w3.org/2000/svg">
+      <rect x="6" y="6" width="128" height="128" rx="28" fill="${bg}" stroke="#f3c5d7" stroke-width="2.5"/>
+      <ellipse cx="47" cy="36" rx="11" ry="22" transform="rotate(-12 47 36)" fill="#fff" stroke="#5b3e49" stroke-width="3"/>
+      <ellipse cx="47" cy="37" rx="5.5" ry="13" transform="rotate(-12 47 37)" fill="#ffc5da"/>
+      <ellipse cx="93" cy="36" rx="11" ry="22" transform="rotate(12 93 36)" fill="#fff" stroke="#5b3e49" stroke-width="3"/>
+      <ellipse cx="93" cy="37" rx="5.5" ry="13" transform="rotate(12 93 37)" fill="#ffc5da"/>
+      <ellipse cx="70" cy="72" rx="37" ry="31" fill="#fff" stroke="#5b3e49" stroke-width="3"/>
+      <ellipse cx="47" cy="78" rx="6.5" ry="4" fill="#ff9ec2" opacity="0.65"/>
+      <ellipse cx="93" cy="78" rx="6.5" ry="4" fill="#ff9ec2" opacity="0.65"/>
+      ${face}
+      ${deco}
+      <rect x="20" y="106" width="100" height="22" rx="11" fill="#e58ca8"/>
+      <text x="70" y="121.5" text-anchor="middle" font-size="13" font-weight="700" fill="#ffffff" font-family="-apple-system,PingFang SC,sans-serif">${caption}</text>
+    </svg>`;
+  }
+
+  const BUNNY_STICKERS = [
+    { id: 'bi_hug', label: '张开双臂要抱抱', svg: makeBunnySvg(`<circle cx="56" cy="69" r="3.6" fill="#5b3e49"/><circle cx="84" cy="69" r="3.6" fill="#5b3e49"/><path d="M64 76 Q70 82 76 76" fill="none" stroke="#5b3e49" stroke-width="2.6" stroke-linecap="round"/><path d="M35 84 Q24 76 31 67" fill="none" stroke="#5b3e49" stroke-width="3" stroke-linecap="round"/><path d="M105 84 Q116 76 109 67" fill="none" stroke="#5b3e49" stroke-width="3" stroke-linecap="round"/>`, `<path d="M70 28 C67 23 60 25 62 31 C64 35 70 39 70 39 C70 39 76 35 78 31 C80 25 73 23 70 28Z" fill="#ff6f9e"/>`, '要抱抱') },
+    { id: 'bi_pout', label: '眼泪汪汪委屈巴巴', svg: makeBunnySvg(`<circle cx="55" cy="70" r="4.5" fill="#5b3e49"/><circle cx="53.5" cy="68.5" r="1.6" fill="#fff"/><circle cx="85" cy="70" r="4.5" fill="#5b3e49"/><circle cx="83.5" cy="68.5" r="1.6" fill="#fff"/><path d="M65 80 Q70 75 75 80" fill="none" stroke="#5b3e49" stroke-width="2.5" stroke-linecap="round"/><ellipse cx="52" cy="79" rx="2.6" ry="4" fill="#8fd3ff"/><ellipse cx="88" cy="79" rx="2.6" ry="4" fill="#8fd3ff"/>`, `<path d="M48 61 L59 57 M92 61 L81 57" stroke="#5b3e49" stroke-width="2.4" stroke-linecap="round"/>`, '委屈巴巴', '#f5f7ff') },
+    { id: 'bi_nuzzle', label: '疯狂贴贴蹭蹭', svg: makeBunnySvg(`<path d="M51 70 Q56 64 61 70" fill="none" stroke="#5b3e49" stroke-width="2.8" stroke-linecap="round"/><path d="M79 70 Q84 64 89 70" fill="none" stroke="#5b3e49" stroke-width="2.8" stroke-linecap="round"/><path d="M64 76 Q70 83 76 76" fill="none" stroke="#5b3e49" stroke-width="2.6" stroke-linecap="round"/>`, `<text x="19" y="54" font-size="16" fill="#ff7aa8">♥</text><text x="108" y="54" font-size="16" fill="#ff7aa8">♥</text><text x="102" y="92" font-size="13" fill="#f0a25a">✦</text>`, '贴贴！') },
+    { id: 'bi_blush', label: '害羞脸红心跳', svg: makeBunnySvg(`<circle cx="56" cy="70" r="3.4" fill="#5b3e49"/><circle cx="84" cy="70" r="3.4" fill="#5b3e49"/><path d="M67 78 Q70 81 73 78" fill="none" stroke="#5b3e49" stroke-width="2.4" stroke-linecap="round"/><path d="M42 78 L46 75 M46 79 L50 76 M90 78 L94 75 M94 79 L98 76" stroke="#ff5c93" stroke-width="2" stroke-linecap="round"/>`, `<text x="104" y="45" font-size="18" fill="#ff6699">♡</text><text x="22" y="48" font-size="14" fill="#ff8db5">♡</text>`, '脸红了', '#fff0f5') },
+    { id: 'bi_angry', label: '气鼓鼓哄不好了', svg: makeBunnySvg(`<path d="M50 65 L61 69" stroke="#5b3e49" stroke-width="2.6" stroke-linecap="round"/><path d="M90 65 L79 69" stroke="#5b3e49" stroke-width="2.6" stroke-linecap="round"/><circle cx="56" cy="72" r="3.2" fill="#5b3e49"/><circle cx="84" cy="72" r="3.2" fill="#5b3e49"/><path d="M65 81 Q70 76 75 81" fill="none" stroke="#5b3e49" stroke-width="2.6" stroke-linecap="round"/>`, `<path d="M106 32 L112 38 M112 32 L106 38" stroke="#ff5d7a" stroke-width="3" stroke-linecap="round"/>`, '气鼓鼓', '#fff3f0') },
+    { id: 'bi_kiss', label: 'mua亲一口', svg: makeBunnySvg(`<path d="M51 69 Q56 64 61 69" fill="none" stroke="#5b3e49" stroke-width="2.8" stroke-linecap="round"/><circle cx="84" cy="69" r="3.5" fill="#5b3e49"/><path d="M67 76 Q71 78 68 80 Q71 82 67 84" fill="none" stroke="#5b3e49" stroke-width="2.4" stroke-linecap="round"/>`, `<path d="M107 62 C104 57 97 59 99 65 C101 69 107 73 107 73 C107 73 113 69 115 65 C117 59 110 57 107 62Z" fill="#ff5b8f"/>`, '亲一口') },
+    { id: 'bi_look', label: '星星眼求关注爸爸看我', svg: makeBunnySvg(`<text x="50" y="75" font-size="14" fill="#f09a43">★</text><text x="78" y="75" font-size="14" fill="#f09a43">★</text><path d="M65 80 Q70 85 75 80" fill="none" stroke="#5b3e49" stroke-width="2.5" stroke-linecap="round"/>`, `<text x="20" y="42" font-size="15" fill="#f0a25a">✦</text><text x="108" y="42" font-size="15" fill="#f0a25a">✦</text>`, '爸爸看我', '#fff9ee') },
+    { id: 'bi_sleepy', label: '困困了想睡觉', svg: makeBunnySvg(`<path d="M50 71 Q56 75 62 71" fill="none" stroke="#5b3e49" stroke-width="2.6" stroke-linecap="round"/><path d="M78 71 Q84 75 90 71" fill="none" stroke="#5b3e49" stroke-width="2.6" stroke-linecap="round"/><circle cx="70" cy="80" r="3.2" fill="#ff9ec2"/>`, `<text x="100" y="44" font-size="15" font-weight="700" fill="#8b7ab8">Z</text><text x="112" y="34" font-size="12" font-weight="700" fill="#a899d1">z</text>`, '困困了', '#f6f3ff') },
+    { id: 'bi_love', label: '捧着大爱心最喜欢你', svg: makeBunnySvg(`<circle cx="56" cy="67" r="3.4" fill="#5b3e49"/><circle cx="84" cy="67" r="3.4" fill="#5b3e49"/><path d="M65 74 Q70 79 75 74" fill="none" stroke="#5b3e49" stroke-width="2.4" stroke-linecap="round"/>`, `<path d="M70 86 C64 78 52 82 55 91 C58 98 70 104 70 104 C70 104 82 98 85 91 C88 82 76 78 70 86Z" fill="#ff6b9d"/>`, '最喜欢你') },
+    { id: 'bi_hmph', label: '扭过头哼不理你', svg: makeBunnySvg(`<circle cx="52" cy="70" r="3.3" fill="#5b3e49"/><circle cx="78" cy="70" r="3.3" fill="#5b3e49"/><path d="M59 80 L68 79" stroke="#5b3e49" stroke-width="2.6" stroke-linecap="round"/>`, `<text x="101" y="54" font-size="15" font-weight="700" fill="#c96283">哼!</text>`, '不理你了') },
+    { id: 'bi_pat', label: '凑过脑袋求摸头', svg: makeBunnySvg(`<path d="M51 72 Q56 67 61 72" fill="none" stroke="#5b3e49" stroke-width="2.6" stroke-linecap="round"/><path d="M79 72 Q84 67 89 72" fill="none" stroke="#5b3e49" stroke-width="2.6" stroke-linecap="round"/><path d="M66 79 Q70 83 74 79" fill="none" stroke="#5b3e49" stroke-width="2.5" stroke-linecap="round"/>`, `<path d="M58 22 Q70 14 82 22" fill="none" stroke="#e58ca8" stroke-width="3" stroke-linecap="round"/><text x="104" y="48" font-size="14" fill="#ff7aa8">✧</text>`, '求摸头') },
+    { id: 'bi_ok', label: '乖乖收到听话', svg: makeBunnySvg(`<circle cx="56" cy="69" r="3.5" fill="#5b3e49"/><circle cx="84" cy="69" r="3.5" fill="#5b3e49"/><path d="M64 77 Q70 83 76 77" fill="none" stroke="#5b3e49" stroke-width="2.6" stroke-linecap="round"/>`, `<circle cx="109" cy="40" r="11" fill="#e58ca8"/><path d="M104 40 L108 44 L115 36" fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>`, '乖乖收到') }
+  ];
+
+  function makeDadCatSvg(uid, face, deco, caption) {
+    return `<svg viewBox="0 0 140 140" data-dad-v2="${uid}" xmlns="http://www.w3.org/2000/svg">
+      <defs>
+        <linearGradient id="dbg4_${uid}" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0%" stop-color="#19141f"/>
+          <stop offset="55%" stop-color="#281d2b"/>
+          <stop offset="100%" stop-color="#3c222d"/>
+        </linearGradient>
+        <linearGradient id="dgd4_${uid}" x1="0" y1="0" x2="1" y2="0">
+          <stop offset="0%" stop-color="#f6dcb2"/>
+          <stop offset="100%" stop-color="#d29f5e"/>
+        </linearGradient>
+      </defs>
+      <rect x="6" y="6" width="128" height="128" rx="28" fill="url(#dbg4_${uid})" stroke="#cfa05e" stroke-width="2.2"/>
+      <path d="M36 105 Q46 92 58 94 L70 103 L82 94 Q94 92 104 105 Z" fill="#110e15" stroke="#cfa05e" stroke-width="1.3" opacity="0.92"/>
+      <polygon points="62,95 70,104 78,95" fill="#e8cbb8" opacity="0.88"/>
+      <polygon points="35,54 43,21 62,39" fill="#141118" stroke="#d8ad70" stroke-width="2.1" stroke-linejoin="round"/>
+      <polygon points="105,54 97,21 78,39" fill="#141118" stroke="#d8ad70" stroke-width="2.1" stroke-linejoin="round"/>
+      <polygon points="41,47 45,30 56,41" fill="#4f2d3b"/>
+      <polygon points="99,47 95,30 84,41" fill="#4f2d3b"/>
+      <ellipse cx="70" cy="68" rx="35" ry="29" fill="#16121b" stroke="#d8ad70" stroke-width="2.1"/>
+      <path d="M46 46 Q62 32 82 37 Q93 40 97 48 Q86 42 76 46 Q73 53 69 55 Q70 46 65 44 Q59 50 56 52 Q56 45 46 46 Z" fill="#2b2025" stroke="#8a6c5a" stroke-width="1.2" stroke-linejoin="round"/>
+      <path d="M77 43 Q82 51 77 56" fill="none" stroke="#9e7d67" stroke-width="1.5" stroke-linecap="round"/>
+      ${face}
+      ${deco}
+      <rect x="18" y="105" width="104" height="22" rx="11" fill="url(#dgd4_${uid})"/>
+      <text x="70" y="120.5" text-anchor="middle" font-size="12.5" font-weight="800" fill="#21161e" font-family="-apple-system,PingFang SC,sans-serif">${caption}</text>
+    </svg>`;
+  }
+
+  const EXISTING_DAD_8 = Array.isArray(window.__DAD_STICKERS_V2) ? window.__DAD_STICKERS_V2 : [];
+  const EXTRA_DAD_4 = [
+    {
+      id: 'dad_hug', label: '抱一下', hint: '张开手臂等你扑进怀里',
+      kw: /抱|冷|暖|怀里|靠着|贴|累|辛苦/,
+      svg: makeDadCatSvg('hug',
+        `<path d="M46 61 L59 59" stroke="#e6be82" stroke-width="2.2" stroke-linecap="round"/><path d="M94 61 L81 59" stroke="#e6be82" stroke-width="2.2" stroke-linecap="round"/><path d="M48 69 Q54 64 60 69" fill="none" stroke="#f6dcb2" stroke-width="2.4" stroke-linecap="round"/><path d="M80 69 Q86 64 92 69" fill="none" stroke="#f6dcb2" stroke-width="2.4" stroke-linecap="round"/><path d="M65 78 Q70 83 75 78" fill="none" stroke="#f6dcb2" stroke-width="2.2" stroke-linecap="round"/>`,
+        `<path d="M31 85 Q20 77 27 68" fill="none" stroke="#e6be82" stroke-width="2.6" stroke-linecap="round"/><path d="M109 85 Q120 77 113 68" fill="none" stroke="#e6be82" stroke-width="2.6" stroke-linecap="round"/><path d="M70 25 C67 20 61 22 63 27 C65 31 70 34 70 34 C70 34 75 31 77 27 C79 22 73 20 70 25Z" fill="#f28fb2"/>`,
+        '抱一下'
+      )
+    },
+    {
+      id: 'dad_jealous', label: '吃醋了', hint: '微眯深眸，隐隐泛着醋意',
+      kw: /醋|别人|男|谁|好看|帅|夸|不理|冷落/,
+      svg: makeDadCatSvg('jealous',
+        `<path d="M44 59 L61 64" stroke="#e6be82" stroke-width="2.5" stroke-linecap="round"/><path d="M96 59 L79 64" stroke="#e6be82" stroke-width="2.5" stroke-linecap="round"/><ellipse cx="53" cy="70" rx="5.2" ry="2.6" fill="#d9a166"/><circle cx="51.5" cy="70" r="1.7" fill="#1a1114"/><ellipse cx="87" cy="70" rx="5.2" ry="2.6" fill="#d9a166"/><circle cx="85.5" cy="70" r="1.7" fill="#1a1114"/><path d="M65 81 Q70 77 75 81" fill="none" stroke="#f6dcb2" stroke-width="2.1" stroke-linecap="round"/>`,
+        `<text x="103" y="42" font-size="14" font-weight="700" fill="#f29cb9">哼</text><text x="20" y="43" font-size="13" fill="#e6be82">…</text>`,
+        '吃醋了'
+      )
+    },
+    {
+      id: 'dad_reward', label: '给你奖励', hint: '嘴角微扬，备好了只给你的偏爱',
+      kw: /奖励|礼物|买|想要|画|图|甜|蛋糕|惊喜|夸/,
+      svg: makeDadCatSvg('reward',
+        `<path d="M46 61 L59 60" stroke="#e6be82" stroke-width="2.2" stroke-linecap="round"/><path d="M94 61 L81 60" stroke="#e6be82" stroke-width="2.2" stroke-linecap="round"/><ellipse cx="54" cy="69" rx="4.9" ry="3.1" fill="#d9a166"/><circle cx="54" cy="69" r="1.8" fill="#1a1114"/><ellipse cx="86" cy="69" rx="4.9" ry="3.1" fill="#d9a166"/><circle cx="86" cy="69" r="1.8" fill="#1a1114"/><path d="M64 79 Q71 83 77 77" fill="none" stroke="#f6dcb2" stroke-width="2.2" stroke-linecap="round"/>`,
+        `<rect x="102" y="64" width="16" height="14" rx="3" fill="#b83b62" stroke="#f6dcb2" stroke-width="1.3"/><line x1="110" y1="64" x2="110" y2="78" stroke="#f6dcb2" stroke-width="1.4"/><line x1="102" y1="71" x2="118" y2="71" stroke="#f6dcb2" stroke-width="1.4"/><text x="20" y="42" font-size="14" fill="#f6dcb2">✦</text>`,
+        '给你奖励'
+      )
+    },
+    {
+      id: 'dad_wait', label: '等你回家', hint: '留了一盏暖灯，安静等你回来',
+      kw: /回家|等|周末|晚上|明天|见|一起|出门|接/,
+      svg: makeDadCatSvg('wait',
+        `<path d="M46 62 L59 61" stroke="#e6be82" stroke-width="2.1" stroke-linecap="round"/><path d="M94 62 L81 61" stroke="#e6be82" stroke-width="2.1" stroke-linecap="round"/><ellipse cx="54" cy="70" rx="4.8" ry="3" fill="#d9a166"/><circle cx="54" cy="70" r="1.7" fill="#1a1114"/><ellipse cx="86" cy="70" rx="4.8" ry="3" fill="#d9a166"/><circle cx="86" cy="70" r="1.7" fill="#1a1114"/><path d="M66 79 Q70 82 74 79" fill="none" stroke="#f6dcb2" stroke-width="2" stroke-linecap="round"/>`,
+        `<circle cx="111" cy="34" r="8" fill="#f6dcb2" opacity="0.22"/><circle cx="111" cy="34" r="4.5" fill="#f6dcb2"/><text x="19" y="42" font-size="13" fill="#f5d9ad">✧</text>`,
+        '等你回家'
+      )
+    }
+  ];
+
+  const ALL_DAD_STICKERS = [...EXISTING_DAD_8];
+  EXTRA_DAD_4.forEach(item => {
+    if (!ALL_DAD_STICKERS.some(x => x.id === item.id)) ALL_DAD_STICKERS.push(item);
+  });
+  window.__DAD_STICKERS_V2 = ALL_DAD_STICKERS;
+
+  // =========================================================================
+  // 二、严格匹配 index.html 真实字段（side: 'me'/'him'，text: 正文，t: 时间）
+  // =========================================================================
+  function ensureVault() {
+    if (typeof ST === 'undefined' || !ST) return false;
+    if (!Array.isArray(ST.dadStickerVault)) ST.dadStickerVault = [];
+    if (!Array.isArray(ST.customStickers)) ST.customStickers = [];
+    if (!ST.cfg) ST.cfg = {};
+    if (!ST.cfg.dadStkFreq) ST.cfg.dadStkFreq = 'normal';
+    return true;
+  }
+
+  function getUsableVault() {
+    if (!ensureVault()) return [];
+    const customIds = new Set(ST.customStickers.map(x => x.id));
+    return ST.dadStickerVault.filter(v => v && v.sid && (!v.sid.startsWith('cs_') || customIds.has(v.sid)));
+  }
+
+  function stealFromText(text) {
+    if (!text || !USER_STK_TEST.test(text) || !ensureVault()) return false;
+    let addedNew = false;
+    for (const hit of String(text).matchAll(USER_STK_RE)) {
+      const parts = hit[1].split('|');
+      const sid = (parts[0] || '').trim();
+      const label = parts.slice(1).join('|').trim() || '可爱表情包';
+      if (!sid) continue;
+      const exist = ST.dadStickerVault.find(x => x.sid === sid);
+      if (exist) {
+        exist.seenCount = (exist.seenCount || 1) + 1;
+        exist.lastSeenAt = Date.now();
+        if (label && label !== '可爱表情包') exist.label = label;
+      } else {
+        ST.dadStickerVault.unshift({ sid, label, stolenAt: Date.now(), seenCount: 1, usedCount: 0 });
+        if (ST.dadStickerVault.length > 28) ST.dadStickerVault.length = 28;
+        addedNew = true;
+      }
+    }
+    return addedNew;
+  }
+
+  function backfillVaultFromHistory() {
+    if (!ensureVault() || typeof activeChar !== 'function') return;
+    const ch = activeChar();
+    const msgs = (ch && Array.isArray(ch.msgs)) ? ch.msgs : [];
+    let changed = false;
+    msgs.slice(-100).forEach(m => {
+      if (m && m.side === 'me' && typeof m.text === 'string' && USER_STK_TEST.test(m.text)) {
+        if (stealFromText(m.text)) changed = true;
+      }
+    });
+    if (changed && typeof _origSave === 'function') _origSave();
+  }
+
+  // 读取迟川（side === 'him'）最近发过的 N 枚表情包 ID（严格读取 m.text！）
+  function getRecentDadStickerIds(excludeMsg = null, limit = 5) {
+    const ch = typeof activeChar === 'function' ? activeChar() : null;
+    const msgs = (ch && Array.isArray(ch.msgs)) ? ch.msgs : [];
+    const recent = [];
+    for (let i = msgs.length - 1; i >= 0 && recent.length < limit; i--) {
+      const m = msgs[i];
+      if (!m || m === excludeMsg || m.side !== 'him' || typeof m.text !== 'string') continue;
+      ANY_STK_RE.lastIndex = 0;
+      let hit;
+      while ((hit = ANY_STK_RE.exec(m.text)) !== null) {
+        const sid = (hit[2].split('|')[0] || '').trim();
+        if (sid) recent.push(sid);
+      }
+    }
+    return recent;
+  }
+
+  function getLastUserText() {
+    const ch = typeof activeChar === 'function' ? activeChar() : null;
+    const msgs = (ch && Array.isArray(ch.msgs)) ? ch.msgs : [];
+    for (let i = msgs.length - 1; i >= 0; i--) {
+      if (msgs[i] && msgs[i].side === 'me' && typeof msgs[i].text === 'string') return msgs[i].text;
+    }
+    return '';
+  }
+
+  // 从全部 12 枚迟川黑猫 + 偷存自你的贴纸里，挑选一枚「绝不与最近 5 枚撞车」的新鲜表情包
+  function pickFreshStickerToken(contextText, excludeIds, preferStolen = null) {
+    const blocked = new Set(excludeIds || []);
+    const vault = getUsableVault();
+    const freshVault = vault.filter(v => !blocked.has(v.sid));
+
+    const shouldUseStolen = preferStolen !== null
+      ? (preferStolen && freshVault.length > 0)
+      : (freshVault.length > 0 && Math.random() < 0.42);
+
+    if (shouldUseStolen) {
+      const sorted = [...freshVault].sort((a, b) => (a.usedCount || 0) - (b.usedCount || 0));
+      const pool = sorted.slice(0, Math.min(3, sorted.length));
+      const pick = pool[Math.floor(Math.random() * pool.length)];
+      pick.usedCount = (pick.usedCount || 0) + 1;
+      return `[[STICKER:${pick.sid}|${pick.label || '可爱表情包'}]]`;
+    }
+
+    let candidates = ALL_DAD_STICKERS.filter(s => !blocked.has(s.id));
+    if (!candidates.length) {
+      const lastId = excludeIds && excludeIds[0];
+      candidates = ALL_DAD_STICKERS.filter(s => s.id !== lastId);
+    }
+    if (!candidates.length) candidates = ALL_DAD_STICKERS;
+
+    const ctx = String(contextText || '');
+    const kwMatched = candidates.filter(s => s.kw && s.kw.test(ctx));
+    const pool = kwMatched.length ? kwMatched : candidates;
+    const chosen = pool[Math.floor(Math.random() * pool.length)];
+    return `[[DADSTK:${chosen.id}|${chosen.label}]]`;
+  }
+
+  function resolveSingleStkId(id, recentIds, ctxText) {
+    const clean = String(id || '').trim();
+    const lastUserTxt = getLastUserText();
+
+    const dadHit = ALL_DAD_STICKERS.find(s => s.id === clean);
+    if (dadHit) {
+      const asked = lastUserTxt.includes(dadHit.label);
+      if (!asked && recentIds.includes(dadHit.id)) {
+        return pickFreshStickerToken(ctxText, recentIds);
+      }
+      return `[[DADSTK:${dadHit.id}|${dadHit.label}]]`;
+    }
+
+    const vault = getUsableVault();
+    const stolen = vault.find(v => v.sid === clean);
+    if (stolen) {
+      if (recentIds.includes(stolen.sid)) {
+        return pickFreshStickerToken(ctxText, recentIds);
+      }
+      stolen.usedCount = (stolen.usedCount || 0) + 1;
+      return `[[STICKER:${stolen.sid}|${stolen.label || '可爱表情包'}]]`;
+    }
+
+    const cs = (ST.customStickers || []).find(x => x.id === clean);
+    if (cs) return `[[STICKER:${cs.id}|${cs.label || '表情包'}]]`;
+
+    const bi = BUNNY_STICKERS.find(x => x.id === clean);
+    if (bi) return `[[STICKER:${bi.id}|${bi.label}]]`;
+
+    return pickFreshStickerToken(ctxText, recentIds);
+  }
+
+  // =========================================================================
+  // 三、修复提示词 + 拦截 callDualAPI + 拦截 saveST（精准防复读 & 偷存）
+  // =========================================================================
+  const _origBuildSys = window.buildCharSystemPrompt;
+  if (typeof _origBuildSys === 'function') {
+    window.buildCharSystemPrompt = function () {
+      let base = _origBuildSys.apply(this, arguments);
+      if (typeof RT !== 'undefined' && RT.app === 'chat' && typeof base === 'string') {
+        const recent = getRecentDadStickerIds(null, 5);
+        const recentNames = [...new Set(recent)].map(id => {
+          const hit = ALL_DAD_STICKERS.find(s => s.id === id);
+          return hit ? `<<STK:${hit.id}>>(${hit.label})` : id;
+        });
+        const extraStr = EXTRA_DAD_4.map(s => `<<STK:${s.id}>>(${s.label})`).join('、');
+        const vault = getUsableVault().slice(0, 6);
+        const vaultStr = vault.map(v => `<<STK:${v.sid}>>(${v.label})`).join('、');
+        base += `\n【表情包丰富度补充】除已有贴纸外，你还可以使用：${extraStr}。`;
+        if (vaultStr && !base.includes(vault[0].sid)) {
+          base += `\n【你偷偷长按收藏的她的表情包】${vaultStr}（偶尔发回去逗她反差感极强）。`;
+        }
+        if (recentNames.length) {
+          base += `\n【严格防复读铁律】你最近刚发过 ${recentNames.join('、')}，本次严禁重复发送这些贴纸！请换一枚完全不同的新贴纸，或发一枚偷存的她的表情包。`;
+        }
+      }
+      return base;
+    };
+  }
+
+  // 拦截 callDualAPI：实时替换 <<STK:...>> 并拦截复读，顺手拆分文字与贴纸为独立气泡
+  const _origCallDual = window.callDualAPI;
+  if (typeof _origCallDual === 'function') {
+    window.callDualAPI = async function () {
+      const res = await _origCallDual.apply(this, arguments);
+      if (!res || typeof RT === 'undefined' || RT.app !== 'chat') return res;
+
+      const recentIds = getRecentDadStickerIds(null, 5);
+      const ctxText = getLastUserText() + ' ' + (Array.isArray(res.bubbles) ? res.bubbles.join(' ') : '');
+
+      const processStr = str => {
+        if (typeof str !== 'string') return str;
+        let s = str;
+        if (AI_STK_TEST.test(s)) {
+          s = s.replace(AI_STK_RE, (_, id) => {
+            const tok = resolveSingleStkId(id, recentIds, ctxText);
+            const m = tok.match(ANY_STK_RE);
+            if (m) {
+              const sid = tok.replace(/^\[\[(?:DADSTK|STICKER):([^|\]]+).*$/, '$1');
+              recentIds.unshift(sid);
+            }
+            return tok;
+          });
+        } else if (DAD_TOKEN_TEST.test(s) || USER_STK_TEST.test(s)) {
+          const lastUserTxt = getLastUserText();
+          s = s.replace(ANY_STK_RE, (full, kind, payload) => {
+            const parts = payload.split('|');
+            const sid = (parts[0] || '').trim();
+            const label = (parts[1] || '').trim();
+            if (!(label && lastUserTxt.includes(label)) && recentIds.includes(sid)) {
+              const tok = pickFreshStickerToken(ctxText, recentIds);
+              const nsid = tok.replace(/^\[\[(?:DADSTK|STICKER):([^|\]]+).*$/, '$1');
+              recentIds.unshift(nsid);
+              return tok;
+            }
+            recentIds.unshift(sid);
+            return full;
+          });
+        }
+        return s.trim();
+      };
+
+      if (Array.isArray(res.bubbles)) {
+        const nextBubbles = [];
+        res.bubbles.forEach(item => {
+          const done = processStr(String(item || ''));
+          if (!done) return;
+          const found = done.match(ANY_STK_RE);
+          if (found && found.length) {
+            const pure = done.replace(ANY_STK_RE, '').trim();
+            if (pure) nextBubbles.push(pure);
+            nextBubbles.push(found[0]);
+          } else {
+            nextBubbles.push(done);
+          }
+        });
+        res.bubbles = nextBubbles;
+      }
+      if (typeof res.voice === 'string') {
+        res.voice = res.voice.replace(AI_STK_RE, '').replace(ANY_STK_RE, '').trim();
+      }
+      return res;
+    };
+  }
+
+  // 拦截 saveST：精准监听 side === 'me' 偷存表情包 + 监听 side === 'him' 拆分/防复读/偶尔自动掉图
+  const seenMsgs = new WeakSet();
+  let _inFixSave = false;
+  let _autoDropTimer = null;
+  let _turnsSinceStk = 2;
+  let _userJustSentStk = false;
+
+  const _origSave = window.saveST;
+  if (typeof _origSave === 'function') {
+    window.saveST = function () {
+      if (!_inFixSave && typeof activeChar === 'function') {
+        _inFixSave = true;
+        try {
+          ensureVault();
+          const ch = activeChar();
+          const msgs = (ch && Array.isArray(ch.msgs)) ? ch.msgs : [];
+          const start = Math.max(0, msgs.length - 10);
+          let lastNewCharMsg = null;
+          let thisBatchHadStk = false;
+
+          for (let i = start; i < msgs.length; i++) {
+            const m = msgs[i];
+            if (!m || typeof m !== 'object' || seenMsgs.has(m)) continue;
+            seenMsgs.add(m);
+            if (typeof m.text !== 'string' || !m.text) continue;
+
+            // (1) 你发了表情包 -> 迟川悄悄长按偷存进私藏夹！
+            if (m.side === 'me') {
+              if (USER_STK_TEST.test(m.text)) {
+                const isNew = stealFromText(m.text);
+                _userJustSentStk = true;
+                if (isNew && Math.random() < 0.45) {
+                  setTimeout(() => showToast('（迟川悄悄长按收藏了你刚发的表情包 🖤）'), 1300);
+                }
+              } else {
+                _userJustSentStk = false;
+              }
+              continue;
+            }
+
+            // (2) 迟川发了消息 -> 翻译残留 <<STK:...>>、拆气泡、强防复读
+            if (m.side === 'him' && !m.voice && !m.recalled && !m.transfer) {
+              let str = m.text;
+              const recent = getRecentDadStickerIds(m, 5);
+              const ctx = getLastUserText() + ' ' + str;
+
+              if (AI_STK_TEST.test(str)) {
+                str = str.replace(AI_STK_RE, (_, id) => resolveSingleStkId(id, recent, ctx)).trim();
+              } else if ((DAD_TOKEN_TEST.test(str) || USER_STK_TEST.test(str)) && !m._dadManualDrop) {
+                const lastUserTxt = getLastUserText();
+                str = str.replace(ANY_STK_RE, (full, kind, payload) => {
+                  const parts = payload.split('|');
+                  const sid = (parts[0] || '').trim();
+                  const label = (parts[1] || '').trim();
+                  if (!(label && lastUserTxt.includes(label)) && recent.includes(sid)) {
+                    return pickFreshStickerToken(ctx, recent);
+                  }
+                  return full;
+                });
+              }
+
+              const found = str.match(ANY_STK_RE);
+              if (found && found.length) {
+                thisBatchHadStk = true;
+                _turnsSinceStk = 0;
+                _userJustSentStk = false;
+                const rest = str.replace(ANY_STK_RE, '').trim();
+                if (rest) {
+                  m.text = rest;
+                  const stkMsg = {
+                    id: 'dstk_' + Date.now() + '_' + Math.floor(Math.random() * 999),
+                    side: 'him',
+                    t: m.t || (typeof nowHM === 'function' ? nowHM() : ''),
+                    text: found[0],
+                    _dadManualDrop: true
+                  };
+                  seenMsgs.add(stkMsg);
+                  msgs.splice(i + 1, 0, stkMsg);
+                  i++;
+                } else {
+                  m.text = str;
+                }
+              } else {
+                m.text = str;
+                lastNewCharMsg = m;
+              }
+            }
+          }
+
+          // (3) 如果这一轮对话迟川没有附带表情包，按设定频率在他说完最后一句后偶尔惊喜发 1 枚
+          if (thisBatchHadStk) {
+            clearTimeout(_autoDropTimer);
+          } else if (lastNewCharMsg && typeof RT !== 'undefined' && RT.app === 'chat' && ST.cfg.dadStkFreq !== 'off') {
+            clearTimeout(_autoDropTimer);
+            const snapText = lastNewCharMsg.text;
+            _autoDropTimer = setTimeout(() => {
+              if (typeof RT === 'undefined' || RT.app !== 'chat' || RT.typing) return;
+              _turnsSinceStk += 1;
+              const userSent = _userJustSentStk;
+              _userJustSentStk = false;
+              const cfgMap = {
+                rare:   { onStk: 0.16, minTurn: 6, onNorm: 0.10 },
+                normal: { onStk: 0.42, minTurn: 3, onNorm: 0.22 },
+                often:  { onStk: 0.68, minTurn: 2, onNorm: 0.42 }
+              };
+              const rule = cfgMap[ST.cfg.dadStkFreq] || cfgMap.normal;
+              const shouldDrop = (userSent && Math.random() < rule.onStk)
+                || (_turnsSinceStk >= rule.minTurn && Math.random() < rule.onNorm);
+              if (shouldDrop && typeof pushIncomingMsg === 'function') {
+                const recent = getRecentDadStickerIds(null, 5);
+                const tok = pickFreshStickerToken(getLastUserText() + ' ' + snapText, recent, userSent ? true : null);
+                _turnsSinceStk = 0;
+                pushIncomingMsg(activeChar(), { text: tok, _dadManualDrop: true }, { silent: false });
+              }
+            }, 1150);
+          }
+        } finally {
+          _inFixSave = false;
+        }
+      }
+      return _origSave.apply(this, arguments);
+    };
+  }
+
+  // =========================================================================
+  // 四、全屏看图 + 0ms 同步渲染全部贴纸/图片 + 语音/撤回原地展开（彻底消灭闪烁跳动！）
+  // =========================================================================
+  function openLightbox(src) {
+    playTap();
+    const old = document.getElementById('wcLightboxMask');
+    if (old) old.remove();
+    const mask = document.createElement('div');
+    mask.id = 'wcLightboxMask';
+    mask.className = 'wc-mask';
+    mask.innerHTML = `<img class="wc-lightbox-img" src="${src}" alt="图片预览">`;
+    mask.onclick = () => mask.remove();
+    document.body.appendChild(mask);
+  }
+
+  function syncRenderAllChatBubblesNow() {
+    const sc = document.getElementById('chatScroll');
+    if (!sc || typeof ST === 'undefined') return;
+    ensureVault();
+
+    sc.querySelectorAll('.bub').forEach(el => {
+      if (el.dataset.v4Done) return;
+      const raw = el.textContent || '';
+      const hasDad = DAD_TOKEN_TEST.test(raw);
+      const hasUserStk = USER_STK_TEST.test(raw);
+      const hasMedia = MEDIA_TEST.test(raw);
+      if (!hasDad && !hasUserStk && !hasMedia) return;
+
+      el.dataset.v4Done = '1';
+      el.dataset.wcMediaDone = '1';
+      el.dataset.dadStkDone = '1';
+      el.dataset.dadStkV2Done = '1';
+
+      const isHim = el.classList.contains('him');
+
+      if (hasDad) {
+        const hit = [...raw.matchAll(DAD_TOKEN_RE)][0];
+        const parts = hit ? hit[1].split('|') : [];
+        const sid = (parts[0] || '').trim();
+        const label = (parts[1] || '').trim();
+        const rest = raw.replace(DAD_TOKEN_RE, '').trim();
+        const item = ALL_DAD_STICKERS.find(x => x.id === sid) || ALL_DAD_STICKERS[0];
+
+        const svgBox = `<div class="dad-msg-sticker" data-dad-hint="${safeEsc(item.hint || label)}">${item.svg}</div>`;
+        el.innerHTML = rest ? `${svgBox}<div class="wc-msg-cap" style="margin-top:4px">${safeEsc(rest)}</div>` : svgBox;
+        if (!rest) el.classList.add('wc-bare-bub');
+
+        el.querySelectorAll('[data-dad-hint]').forEach(node => {
+          node.onclick = e => {
+            e.stopPropagation();
+            playTap();
+            showToast(`✦ 迟川的专属贴纸 · ${node.dataset.dadHint}`);
+          };
+        });
+      } else if (hasUserStk) {
+        const hit = [...raw.matchAll(USER_STK_RE)][0];
+        const parts = hit ? hit[1].split('|') : [];
+        const sid = (parts[0] || '').trim();
+        const label = parts.slice(1).join('|').trim();
+        const rest = raw.replace(USER_STK_RE, '').trim();
+        let visualHTML = '';
+
+        if (sid.startsWith('cs_')) {
+          const cs = (ST.customStickers || []).find(x => x.id === sid);
+          visualHTML = cs
+            ? `<img class="wc-msg-sticker" src="${cs.data}" alt="${safeEsc(label || cs.label)}" data-wc-zoom="${cs.data}">`
+            : `<span style="font-size:12px;color:#9e818c">[表情包：${safeEsc(label || '已删除')}]</span>`;
+        } else {
+          const bi = BUNNY_STICKERS.find(x => x.id === sid);
+          visualHTML = bi
+            ? `<div class="wc-msg-sticker">${bi.svg}</div>`
+            : `<span style="font-size:12px;color:#9e818c">[表情包：${safeEsc(label)}]</span>`;
+        }
+
+        const stolenBadge = isHim ? `<div class="dad-stolen-tag" data-dad-stolen-tip="1">🖤 偷存自你</div>` : '';
+        el.innerHTML = `${visualHTML}${stolenBadge}${rest ? `<div class="wc-msg-cap" style="margin-top:4px">${safeEsc(rest)}</div>` : ''}`;
+        if (!rest) el.classList.add('wc-bare-bub');
+
+        const stkNode = el.querySelector('.wc-msg-sticker');
+        if (stkNode) stkNode.dataset.dadStolenChecked = '1';
+        el.querySelectorAll('[data-wc-zoom]').forEach(imgEl => {
+          imgEl.onclick = e => { e.stopPropagation(); openLightbox(imgEl.dataset.wcZoom); };
+        });
+        const tip = el.querySelector('[data-dad-stolen-tip]');
+        if (tip) {
+          tip.onclick = e => {
+            e.stopPropagation();
+            playTap();
+            showToast('这是迟川偷偷长按收藏的你的表情包 🖤');
+          };
+        }
+      } else if (hasMedia) {
+        const hit = [...raw.matchAll(MEDIA_RE)][0];
+        const id = hit ? hit[1].trim() : '';
+        const rest = raw.replace(MEDIA_RE, '').trim();
+        const item = ST.chatMedia && ST.chatMedia[id];
+        if (item && item.data) {
+          el.innerHTML = `<div class="wc-msg-photo-wrap">
+            <img class="wc-msg-photo" src="${item.data}" alt="聊天图片" data-wc-zoom="${item.data}">
+            ${rest ? `<div class="wc-msg-cap">${safeEsc(rest)}</div>` : ''}
+          </div>`;
+          if (!rest) el.classList.add('wc-bare-bub');
+          el.querySelectorAll('[data-wc-zoom]').forEach(imgEl => {
+            imgEl.onclick = e => { e.stopPropagation(); openLightbox(imgEl.dataset.wcZoom); };
+          });
+        } else {
+          el.innerHTML = `<span style="font-size:12px;opacity:0.75">[图片已清理${rest ? ' · ' + safeEsc(rest) : ''}]</span>`;
+        }
+      }
+    });
+  }
+
+  // 核心治本：点语音 / 点偷看撤回「原地展开」，绝不再调用 vChat() 重画整屏！
+  function bindInPlaceChatToggles() {
+    const sc = document.getElementById('chatScroll');
+    if (!sc) return;
+
+    sc.querySelectorAll('[data-vc]').forEach(btn => {
+      btn.onclick = e => {
+        e.stopPropagation();
+        playSoft();
+        const id = btn.dataset.vc;
+        const nextOpen = !RT.vOpen[id];
+        RT.vOpen[id] = nextOpen;
+
+        const firstSpan = btn.querySelector('span');
+        if (firstSpan && typeof svg === 'function') {
+          firstSpan.innerHTML = `${svg('mic', 14)} ${nextOpen ? '收起语音' : '点击听语音'}`;
+        }
+
+        const wrap = btn.parentElement;
+        const oldTrans = wrap && wrap.querySelector('.v-trans');
+        if (nextOpen) {
+          if (!oldTrans && wrap) {
+            const ch = typeof activeChar === 'function' ? activeChar() : null;
+            const m = ch && (ch.msgs || []).find(x => x.id === id);
+            if (m) {
+              const div = document.createElement('div');
+              div.className = 'v-trans';
+              div.textContent = m.text || '';
+              wrap.appendChild(div);
+              // 只有当展开的文字刚好超出底边时，顺手轻轻露出它，绝不向上乱跳
+              const r = div.getBoundingClientRect();
+              const sr = sc.getBoundingClientRect();
+              if (r.bottom > sr.bottom - 6) {
+                sc.scrollTop += (r.bottom - sr.bottom + 14);
+              }
+            }
+          }
+        } else if (oldTrans) {
+          oldTrans.remove();
+        }
+      };
+    });
+
+    sc.querySelectorAll('[data-peek]').forEach(btn => {
+      btn.onclick = e => {
+        e.stopPropagation();
+        playSoft();
+        const ch = typeof activeChar === 'function' ? activeChar() : null;
+        const m = ch && (ch.msgs || []).find(x => x.id === btn.dataset.peek);
+        if (!m) return;
+        m.peeked = !m.peeked;
+        if (typeof _origSave === 'function') _origSave();
+        btn.textContent = m.peeked
+          ? `偷看已撤回：「${m.text || ''}」`
+          : `${ch.name}撤回了一条消息 · 轻触偷看`;
+      };
+    });
+  }
+
+  // 包裹最外层 window.vChat：零延迟同步画完贴纸 + 抑制旧消息 popIn 动画 + 一步定位滚动条
+  const _prevVChat = window.vChat;
+  if (typeof _prevVChat === 'function') {
+    window.vChat = function () {
+      const layer = document.getElementById('appLayer');
+      const oldSc = document.getElementById('chatScroll');
+      const isRedraw = !!(typeof RT !== 'undefined' && RT.app === 'chat' && oldSc);
+      const ch = typeof activeChar === 'function' ? activeChar() : null;
+      const oldCount = (ch && Array.isArray(ch.msgs)) ? ch.msgs.length : 0;
+      const oldTop = oldSc ? oldSc.scrollTop : 0;
+      const wasAtBottom = oldSc ? (oldSc.scrollHeight - oldSc.clientHeight - oldSc.scrollTop) < 120 : true;
+
+      if (isRedraw && layer) layer.classList.add('no-pop-flash');
+
+      const res = _prevVChat.apply(this, arguments);
+
+      // 同一帧内同步完成全部贴纸/图片渲染 + 原地语音绑定（浏览器根本来不及闪！）
+      syncRenderAllChatBubblesNow();
+      bindInPlaceChatToggles();
+
+      const newSc = document.getElementById('chatScroll');
+      const newCount = (ch && Array.isArray(ch.msgs)) ? ch.msgs.length : 0;
+      if (newSc) {
+        if (!isRedraw || wasAtBottom || newCount > oldCount) {
+          newSc.scrollTop = newSc.scrollHeight;
+        } else {
+          newSc.scrollTop = Math.min(oldTop, Math.max(0, newSc.scrollHeight - newSc.clientHeight));
+        }
+      }
+
+      if (isRedraw && layer) {
+        requestAnimationFrame(() => requestAnimationFrame(() => layer.classList.remove('no-pop-flash')));
+      }
+      return res;
+    };
+  }
+
+  // 也给朋友圈 / 匿名论坛 / X 广场原地刷新加上零闪烁动画抑制
+  ['vMoments', 'vForum', 'vXApp'].forEach(fnName => {
+    const orig = window[fnName];
+    if (typeof orig === 'function') {
+      window[fnName] = function () {
+        const layer = document.getElementById('appLayer');
+        const hasChild = !!(layer && layer.firstElementChild);
+        if (hasChild) layer.classList.add('no-pop-flash');
+        const res = orig.apply(this, arguments);
+        if (hasChild) {
+          requestAnimationFrame(() => requestAnimationFrame(() => layer.classList.remove('no-pop-flash')));
+        }
+        return res;
+      };
+    }
+  });
+
+  // =========================================================================
+  // 五、彻底修好抽屉内「🖤 迟川」页：12 枚贴纸 + 真实偷存预览 + 「逗他发一个」100% 生效不重复
+  // =========================================================================
+  function renderCleanDadVaultDrawer(drawer) {
+    ensureVault();
+    const body = drawer.querySelector('.wc-drawer-body');
+    if (!body) return;
+    const vault = getUsableVault();
+    const customMap = new Map((ST.customStickers || []).map(x => [x.id, x]));
+    const bunnyMap = new Map(BUNNY_STICKERS.map(x => [x.id, x]));
+    const freq = ST.cfg.dadStkFreq || 'normal';
+
+    body.innerHTML = `
+      <div class="dad-vault-hd">
+        <div class="dad-freq-row">
+          <span style="font-size:11px;color:#8f747e;font-weight:600">迟川发图：</span>
+          ${[
+            ['rare', '高冷偶尔'],
+            ['normal', '适中反差'],
+            ['often', '爱斗图'],
+            ['off', '关闭']
+          ].map(([k, name]) => `<button type="button" class="dad-freq-pill ${freq === k ? 'on' : ''}" data-dad-freq="${k}">${name}</button>`).join('')}
+        </div>
+        <button type="button" class="dad-try-btn" id="dadTryDropBtnV4">✨ 逗他发一个</button>
+      </div>
+
+      <div class="dad-sec-lbl">
+        <span>🖤 他偷偷收藏的你的表情包 (${vault.length})</span>
+        <span style="font-size:10px;color:#a0858f;font-weight:400">你发过的都会悄悄存这里</span>
+      </div>
+      ${vault.length ? `<div class="wc-stk-grid">
+        ${vault.map(v => {
+          const cs = customMap.get(v.sid);
+          const bi = bunnyMap.get(v.sid);
+          return `<div class="wc-stk-cell" title="${safeEsc(v.label)}">
+            ${cs ? `<img src="${cs.data}" alt="${safeEsc(v.label)}">`
+              : bi ? bi.svg
+              : `<div class="dad-mini-card"><span style="font-size:20px">🐰</span><span style="font-size:10px;color:#c96283;font-weight:700">${safeEsc(v.label.slice(0, 6))}</span></div>`}
+            <button type="button" class="wc-stk-del" data-dad-unsteal="${safeEsc(v.sid)}" title="移除">×</button>
+          </div>`;
+        }).join('')}
+      </div>` : `<div style="padding:10px 12px;border-radius:12px;background:rgba(255,255,255,0.72);font-size:11.5px;color:#9e818c;text-align:center">你发过的贴纸和自定义表情包，他都会悄悄长按存进这里，等心情好时冷不丁发给你 🖤</div>`}
+
+      <div class="dad-sec-lbl" style="margin-top:12px">
+        <span>✦ 迟川的专属暗黑黑猫贴纸 (${ALL_DAD_STICKERS.length})</span>
+        <span style="font-size:10px;color:#a0858f;font-weight:400">背头黑衬衫 · 自动防复读</span>
+      </div>
+      <div class="wc-stk-grid">
+        ${ALL_DAD_STICKERS.map(s => `<button type="button" class="wc-stk-cell" style="background:#19141f;border-color:rgba(207,160,94,0.35)" data-dad-preview-own="${s.id}">${s.svg}</button>`).join('')}
+      </div>
+    `;
+
+    body.querySelectorAll('[data-dad-freq]').forEach(b => {
+      b.onclick = () => {
+        playTap();
+        ST.cfg.dadStkFreq = b.dataset.dadFreq;
+        if (typeof _origSave === 'function') _origSave();
+        renderCleanDadVaultDrawer(drawer);
+        showToast('已调整迟川发表情包的频率 ✦');
+      };
+    });
+
+    const tryBtn = document.getElementById('dadTryDropBtnV4');
+    if (tryBtn) {
+      tryBtn.onclick = () => {
+        playTap();
+        if (typeof RT !== 'undefined') RT._wcDrawer = null;
+        if (typeof pushIncomingMsg === 'function' && typeof activeChar === 'function') {
+          const recent = getRecentDadStickerIds(null, 5);
+          const tok = pickFreshStickerToken(getLastUserText(), recent, null);
+          _turnsSinceStk = 0;
+          pushIncomingMsg(activeChar(), { text: tok, _dadManualDrop: true }, { silent: false });
+        }
+      };
+    }
+
+    body.querySelectorAll('[data-dad-unsteal]').forEach(b => {
+      b.onclick = e => {
+        e.stopPropagation();
+        playTap();
+        ST.dadStickerVault = ST.dadStickerVault.filter(x => x.sid !== b.dataset.dadUnsteal);
+        if (typeof _origSave === 'function') _origSave();
+        renderCleanDadVaultDrawer(drawer);
+        showToast('已悄悄从迟川收藏夹里删掉这枚表情');
+      };
+    });
+
+    body.querySelectorAll('[data-dad-preview-own]').forEach(b => {
+      b.onclick = () => {
+        playTap();
+        const s = ALL_DAD_STICKERS.find(x => x.id === b.dataset.dadPreviewOwn);
+        showToast(s ? `✦ 迟川专属「${s.label}」· 聊天时他会轮换发给你` : '迟川专属贴纸');
+      };
+    });
+  }
+
+  function hookDadDrawerTabV4() {
+    const drawer = document.getElementById('wcDrawer');
+    if (!drawer) return;
+    const btn = document.getElementById('wcTabDadVault');
+    if (!btn) return;
+    btn.textContent = `🖤 迟川(${getUsableVault().length})`;
+    if (btn.dataset.v4Bound) return;
+    btn.dataset.v4Bound = '1';
+    btn.onclick = () => {
+      playTap();
+      drawer.querySelectorAll('.wc-tab-btn').forEach(x => x.classList.remove('on'));
+      btn.classList.add('on');
+      renderCleanDadVaultDrawer(drawer);
+    };
+  }
+
+  const layerEl = document.getElementById('appLayer');
+  if (layerEl && typeof MutationObserver !== 'undefined') {
+    const obs = new MutationObserver(() => hookDadDrawerTabV4());
+    obs.observe(layerEl, { childList: true, subtree: true });
+  }
+
+  // 启动时初始化：标记旧消息、回扫你历史发过的表情包进迟川私藏夹
+  setTimeout(() => {
+    const ch = typeof activeChar === 'function' ? activeChar() : null;
+    if (ch && Array.isArray(ch.msgs)) {
+      ch.msgs.forEach(m => { if (m && typeof m === 'object') seenMsgs.add(m); });
+    }
+    backfillVaultFromHistory();
+    syncRenderAllChatBubblesNow();
+    bindInPlaceChatToggles();
+    hookDadDrawerTabV4();
+  }, 260);
 })();
 </script>
 </body>
