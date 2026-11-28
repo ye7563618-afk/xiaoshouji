@@ -11125,5 +11125,134 @@ ${recentSnippets || '（暂无）'}
   }, 260);
 })();
 </script>
-</body>
+<script>
+(function () {
+  if (window.__ALL_DAY_CHAT_FIX_V2) return;
+  window.__ALL_DAY_CHAT_FIX_V2 = true;
+
+  const USER_KEEP_CHAT_RE = /不想睡|不要睡|不困|睡不着|睡不著|总催|老催|别催|干嘛.*催|为什么.*催|聊聊天|陪我聊|不想这么早|不忙|闲着|无聊/;
+  const USER_END_CHAT_RE = /晚安|我去睡|我要睡|先睡了|睡觉去|好困|困了|困死|睁不开眼|哄我睡|想睡觉|要睡啦|睡啦|我先去忙|我去忙了|先不聊了|待会再聊|我去吃饭|吃饭去了/;
+  const NAG_END_RE = /快闭眼|闭上眼睛|闭眼睡|把手机放下|放下手机|收手机|别熬夜|不要熬夜|不许熬夜|不能熬夜|别再熬夜|快去睡|快睡吧|早点睡|赶紧睡|去睡觉|乖乖睡|早点休息|明天再聊|明天再说|改天再聊|你先忙|忙完再聊|先去忙吧|去忙你的|熬夜.*心疼|心疼.*熬夜/;
+
+  function getLatestUserChatText() {
+    if (typeof activeChar !== 'function') return '';
+    const ch = activeChar();
+    const msgs = (ch && Array.isArray(ch.msgs)) ? ch.msgs : [];
+    for (let i = msgs.length - 1; i >= 0; i--) {
+      if (msgs[i] && msgs[i].side === 'me' && typeof msgs[i].text === 'string') {
+        return msgs[i].text.trim();
+      }
+    }
+    return '';
+  }
+
+  function userWantsToEndOrSleep(txt) {
+    const s = String(txt || '');
+    if (!s) return false;
+    if (USER_KEEP_CHAT_RE.test(s)) return false;
+    return USER_END_CHAT_RE.test(s);
+  }
+
+  // 把任何格式的真 API 返回结果规范成 { bubbles: [...] }，彻底杜绝静默掉回本地离线词库
+  function normalizeChatBubbles(res) {
+    if (!res || typeof res !== 'object') return res;
+    if (Array.isArray(res.bubbles) && res.bubbles.filter(x => String(x || '').trim()).length) {
+      res.bubbles = res.bubbles.map(x => String(x || '').trim()).filter(Boolean);
+      return res;
+    }
+    const raw = res.r || res.reply || res.text || res.content || res.message || '';
+    if (typeof raw === 'string' && raw.trim()) {
+      const parts = raw
+        .split(/\n+/)
+        .map(s => s.trim())
+        .filter(Boolean)
+        .slice(0, 4);
+      if (parts.length) res.bubbles = parts;
+    }
+    return res;
+  }
+
+  // 1. 全天候系统提示词校准：时间仅作氛围背景，绝不当成说教或赶人下线的理由
+  const _origBuildSys = window.buildCharSystemPrompt;
+  if (typeof _origBuildSys === 'function') {
+    window.buildCharSystemPrompt = function () {
+      let base = _origBuildSys.apply(this, arguments);
+      if (typeof base !== 'string') return base;
+      if (typeof RT === 'undefined' || RT.app !== 'chat') return base;
+
+      const latestUser = getLatestUserChatText();
+      const wantsEnd = userWantsToEndOrSleep(latestUser);
+
+      if (!wantsEnd) {
+        base = base
+          .replace(/<<STK:dad_sleep>>\([^)]*\)、?/g, '')
+          .replace(/、(?=\n|$)/g, '');
+
+        base = base.replace(
+          /(【当前真实时间】[^\n]*)/,
+          '$1（仅作极轻微的氛围参考；无论早中晚或深夜，只要她主动找你聊天，都严禁借时间点催她去睡觉、去吃饭、去忙或结束对话）'
+        );
+
+        base += `
+
+【全天候正常畅聊最高铁律（覆盖其他惯性）】
+1. 绝对禁止借时间点催促或终结对话！除非她自己明确说“困了/我要睡了/晚安/我先去忙”，否则全天任何时段都严禁说“快闭眼、把手机放下、别熬夜、早点休息、明天再聊、你先忙、快去吃饭别聊了”等扫兴或赶人下线的话，也严禁说“看着你熬夜我心疼”来变相催睡。
+2. 她喊你“爸爸”是恋人之间的亲密情趣称呼，你是 28 岁深爱她的伴侣，不是管教作息的家长；聊天保持平等、松弛、撩人、有情绪价值和推拉感，不要说教。
+3. 严禁复读旧话题敷衍收尾！不要反复拿前面提过的固定食物（如海鲜/海鲜粥）或“乖听话”应付她。请认真接住她刚发来的每一句话，顺着聊出新花样——可以自然反问、分享具体细节、温柔逗她或顺着她的情绪往下聊。`;
+      }
+      return base;
+    };
+  }
+
+  // 2. 拦截私聊 API：规范气泡防掉离线 + 若模型仍习惯性催促/终结对话则后台静默重写
+  const _origCallDual = window.callDualAPI;
+  if (typeof _origCallDual === 'function') {
+    window.callDualAPI = async function (sysPrompt, userPrompt) {
+      const isChatReply = typeof RT !== 'undefined' && RT.app === 'chat' &&
+        typeof userPrompt === 'string' && userPrompt.includes('刚刚发来：');
+
+      if (!isChatReply) {
+        return _origCallDual.apply(this, arguments);
+      }
+
+      const latestUser = getLatestUserChatText();
+      const wantsEnd = userWantsToEndOrSleep(latestUser);
+      let finalUserPrompt = userPrompt;
+
+      if (!wantsEnd) {
+        finalUserPrompt += '\n\n【本次回复硬性要求】忽略之前任何催促作息或敷衍收尾的聊天惯性！她此刻很想和你好好聊天。请紧扣她刚发来的最新一句话自然接话并延展话题，严禁催睡、严禁叫她放手机或闭眼、严禁说“你先忙/明天再聊”、严禁反复提同一顿饭敷衍。';
+      }
+
+      let res = normalizeChatBubbles(await _origCallDual.call(this, sysPrompt, finalUserPrompt));
+
+      if (!wantsEnd && res && Array.isArray(res.bubbles)) {
+        const textOnly = res.bubbles
+          .filter(b => typeof b === 'string' && !/^\[\[(?:DADSTK|STICKER|MEDIA):[^\]]+\]\]$/.test(b.trim()))
+          .join(' ') + ' ' + String(res.voice || '');
+
+        if (NAG_END_RE.test(textOnly)) {
+          try {
+            const retryPrompt = finalUserPrompt +
+              '\n\n【紧急纠偏重写】你上一版回复又在催她睡觉/放手机/先去忙了，破坏了正常聊天！请立刻彻底重写：删掉所有关于睡觉、熬夜、放手机、早点休息、先去忙的内容，专心顺着她刚才的话聊开心，或者抛一个她感兴趣的新话题继续聊！';
+            const retryRes = normalizeChatBubbles(await _origCallDual.call(this, sysPrompt, retryPrompt));
+            if (retryRes && Array.isArray(retryRes.bubbles) && retryRes.bubbles.length) {
+              res = retryRes;
+            }
+          } catch {}
+        }
+
+        res.bubbles = res.bubbles.map(b =>
+          typeof b === 'string'
+            ? b.replace(/\[\[DADSTK:dad_sleep\|[^\]]*\]\]/g, '[[DADSTK:dad_hug|抱一下]]')
+            : b
+        );
+      }
+
+      return res;
+    };
+  }
+})();
+</script>
+
+</body> 
 </html>
