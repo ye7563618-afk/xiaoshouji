@@ -9589,6 +9589,356 @@ ${wbSummary}
   }
 
   setTimeout(enhanceChatDeleteUI, 200);
+})(); 
+</script>
+<script>
+(function () {
+  if (window.__NATURAL_SMART_LITE_V2) return;
+  window.__NATURAL_SMART_LITE_V2 = true;
+
+  const MARKER = '[[SMART_LITE_CHAT]]';
+  const VOICE_ASK_RE = /语音|听.*声|声音|说给我听|喊我|叫我|念给我|哄我|唱歌|语音条/;
+  const USER_KEEP_CHAT_RE = /不想睡|不要睡|不困|睡不着|睡不著|总催|老催|别催|干嘛.*催|为什么.*催|聊聊天|陪我聊|不想这么早|不忙|闲着|无聊/;
+  const USER_END_CHAT_RE = /晚安|我去睡|我要睡|先睡了|睡觉去|好困|困了|困死|睁不开眼|哄我睡|想睡觉|要睡啦|睡啦|我先去忙|我去忙了|先不聊了|待会再聊|我去吃饭|吃饭去了/;
+  const CLICHE_LIST = ['过来', '不过……', '不过...', '嗯？', '光亲一下', '可不够', '诚意', '小骗子', '跑不掉', '不会跑掉'];
+  const ANY_STK_RE = /\[\[(DADSTK|STICKER):([^\]]+)\]\]/g;
+  const MEDIA_RE = /\[\[MEDIA:([^\]]+)\]\]/g;
+
+  function getLatestUserText() {
+    if (typeof activeChar !== 'function') return '';
+    const ch = activeChar();
+    const msgs = (ch && Array.isArray(ch.msgs)) ? ch.msgs : [];
+    for (let i = msgs.length - 1; i >= 0; i--) {
+      if (msgs[i] && msgs[i].side === 'me' && typeof msgs[i].text === 'string') {
+        return msgs[i].text.trim();
+      }
+    }
+    return '';
+  }
+
+  function userWantsEnd(txt) {
+    const s = String(txt || '');
+    if (!s || USER_KEEP_CHAT_RE.test(s)) return false;
+    return USER_END_CHAT_RE.test(s);
+  }
+
+  function cleanVoiceText(v) {
+    let s = String(v || '').trim();
+    if (!s) return '';
+    if (/^[\[【]\s*语音\s*[:：]?/.test(s)) {
+      s = s.replace(/^[\[【]\s*语音\s*[:：]?\s*/, '').replace(/\s*[\]】]\s*$/, '').trim();
+    } else {
+      s = s.replace(/^语音\s*[:：]\s*/, '').trim();
+    }
+    return s;
+  }
+
+  function sanitizeGlasses(text) {
+    if (typeof text !== 'string' || !/眼镜/.test(text)) return text;
+    return text
+      .replace(/戴着?一副?(金丝|银丝|无框|半框)?眼镜/g, '背头带微垂碎发、剑眉冷眸')
+      .replace(/(金丝|银丝|无框|半框)眼镜/g, '背头微垂碎发、剑眉冷眸');
+  }
+
+  function detectRecentCliches(ch) {
+    const msgs = (ch && Array.isArray(ch.msgs)) ? ch.msgs : [];
+    const blob = msgs
+      .filter(m => m && m.side === 'him' && typeof m.text === 'string')
+      .slice(-10)
+      .map(m => m.text)
+      .join('\n');
+    const hit = CLICHE_LIST.filter(w => blob.includes(w));
+    return [...new Set(['过来', '不过……', ...hit])];
+  }
+
+  function sentVoiceRecently(ch) {
+    const msgs = (ch && Array.isArray(ch.msgs)) ? ch.msgs : [];
+    return msgs.filter(m => m && m.side === 'him').slice(-5).some(m => !!m.voice);
+  }
+
+  function getRecentDadStickerIds(ch, limit = 5) {
+    const msgs = (ch && Array.isArray(ch.msgs)) ? ch.msgs : [];
+    const recent = [];
+    for (let i = msgs.length - 1; i >= 0 && recent.length < limit; i--) {
+      const m = msgs[i];
+      if (!m || m.side !== 'him' || typeof m.text !== 'string') continue;
+      ANY_STK_RE.lastIndex = 0;
+      let hit;
+      while ((hit = ANY_STK_RE.exec(m.text)) !== null) {
+        const sid = (hit[2].split('|')[0] || '').trim();
+        if (sid) recent.push(sid);
+      }
+    }
+    return recent;
+  }
+
+  // 把旧历史里的贴纸/图片代码转换成轻巧中文描述（避免小模型被旧图片或代码标签干扰）
+  function formatHistoryMsgText(m, keepRawMedia) {
+    if (!m) return '';
+    if (m.recalled) return `（撤回了一条消息：${m.text || ''}）`;
+    if (m.transfer) return `（转账 ¥${m.transfer}${m.note ? `，备注：${m.note}` : ''}）`;
+    if (m.voice) return cleanVoiceText(m.text || '');
+    const raw = String(m.text || '').trim();
+    if (!raw || keepRawMedia) return raw;
+    return raw
+      .replace(MEDIA_RE, (_, id) => {
+        const item = (typeof ST !== 'undefined' && ST.chatMedia) ? ST.chatMedia[id.trim()] : null;
+        return item && item.note ? `（发了一张照片，附言：${item.note}）` : '（发了一张照片）';
+      })
+      .replace(ANY_STK_RE, (_, kind, payload) => {
+        const label = (payload.split('|')[1] || '可爱贴纸').trim();
+        return `（发了表情包：${label}）`;
+      })
+      .trim();
+  }
+
+  // 生成「真多轮交替对话」数组（Gemini / OpenAI 通用），彻底提升 flash-lite 逻辑与动作理解力
+  function buildMultiTurnTurns(ch, isRetry, retryNote) {
+    const msgs = (ch && Array.isArray(ch.msgs)) ? ch.msgs : [];
+    const slice = msgs.slice(-26);
+    let lastUserIdx = -1;
+    for (let i = slice.length - 1; i >= 0; i--) {
+      if (slice[i] && slice[i].side === 'me') { lastUserIdx = i; break; }
+    }
+
+    const turns = [];
+    const pushTurn = (role, text) => {
+      const t = String(text || '').trim();
+      if (!t) return;
+      if (turns.length && turns[turns.length - 1].role === role) {
+        turns[turns.length - 1].text += '\n' + t;
+      } else {
+        turns.push({ role, text: t });
+      }
+    };
+
+    slice.forEach((m, idx) => {
+      if (!m) return;
+      if (m.sys) {
+        if (typeof m.text === 'string' && m.text.includes('拍了拍')) {
+          pushTurn('user', `（${m.text}）`);
+        }
+        return;
+      }
+      const role = m.side === 'me' ? 'user' : 'model';
+      const txt = formatHistoryMsgText(m, idx === lastUserIdx);
+      pushTurn(role, txt);
+    });
+
+    if (!turns.length) {
+      pushTurn('user', getLatestUserText() || '在吗');
+    }
+    if (turns[0].role !== 'user') {
+      turns.unshift({ role: 'user', text: '（接续刚才的微信聊天）' });
+    }
+    if (turns[turns.length - 1].role !== 'user') {
+      pushTurn('user', getLatestUserText() || '（等你回复）');
+    }
+
+    const latestUser = getLatestUserText();
+    const askedVoice = VOICE_ASK_RE.test(latestUser);
+    const voiceCooling = sentVoiceRecently(ch);
+    const voiceTip = askedVoice
+      ? '她想听语音，可在 voice 里写一句自然口语（严禁加“[语音：]”前缀）'
+      : (voiceCooling ? 'voice 必须留空 ""' : 'voice 默认留空 ""，除非极适合否则不发语音');
+
+    let tail = `\n\n[回复要求：紧扣我最新发来的话和括号里的动作自然接话，不转移话题，按需发 1~2 条气泡（简单互动 1 条就够，要细说再发 2~4 条）；${voiceTip}；严格输出 JSON：{"bubbles":["回复"],"voice":"","memory":""}]`;
+    if (isRetry && retryNote) {
+      tail += `\n[纠偏提醒：${retryNote}]`;
+    }
+    turns[turns.length - 1].text += tail;
+    return turns;
+  }
+
+  // =========================================================================
+  // 一、给私聊系统提示词「减负瘦身」：去重、去冲突、只留精华规则
+  // =========================================================================
+  const _prevBuildSys = window.buildCharSystemPrompt;
+  if (typeof _prevBuildSys === 'function') {
+    window.buildCharSystemPrompt = function (ch, latestText = '') {
+      // 非私聊页面（朋友圈 / 论坛 / X广场 / 日记等）完全走原逻辑
+      if (typeof RT === 'undefined' || RT.app !== 'chat') {
+        return _prevBuildSys.apply(this, arguments);
+      }
+
+      const targetCh = ch || (typeof activeChar === 'function' ? activeChar() : null);
+      if (!targetCh) return _prevBuildSys.apply(this, arguments);
+
+      const myName = (typeof ST !== 'undefined' && ST.userName) ? ST.userName : '迟琰';
+      const latestUser = String(latestText || getLatestUserText() || '').trim();
+      const wantsEnd = userWantsEnd(latestUser);
+
+      // 清洗原人设里的“固定 2~4 条”和“眼镜”描述，保留用户自改的人设灵魂
+      let corePersona = sanitizeGlasses(String(targetCh.persona || ''))
+        .replace(/模拟真实微信手机聊天：回复拆成\s*2~4\s*条简短自然的气泡，不要写长篇大论。/g,
+          '模拟真实微信聊天：气泡条数与长短完全按当下语境自然决定（简单接话 1 条最像真人，普通聊天 1~2 条，需要细说或她要求多说时再发 2~4 条）。');
+
+      // 只注入启用且命中的世界书 + 最近 6 条记忆，避免小模型信息过载
+      const recentBlob = `${latestUser}\n` + (targetCh.msgs || []).slice(-6).map(m => m.text || '').join('\n');
+      const matchedWb = (typeof ST !== 'undefined' && Array.isArray(ST.worldbook) ? ST.worldbook : []).filter(w => {
+        if (!w || !w.enabled) return false;
+        if (w.always) return true;
+        const ks = String(w.keys || '').split(/[,，、\s]+/).map(x => x.trim()).filter(Boolean);
+        return ks.some(k => recentBlob.includes(k));
+      });
+      const wbText = matchedWb.length ? matchedWb.map(w => `·【${w.title}】${w.content}`).join('\n') : '';
+      const mems = (targetCh.memories || []).slice(0, 6).map((x, i) => `${i + 1}. ${x}`).join('\n');
+      const lastMood = (typeof ST !== 'undefined' && ST.moods && ST.moods[0])
+        ? `她最近心情：${ST.moods[0].name}${ST.moods[0].note ? `（${ST.moods[0].note}）` : ''}。` : '';
+
+      const banned = detectRecentCliches(targetCh);
+      const timeStr = `${typeof fmtDateCN === 'function' ? fmtDateCN() : ''} ${typeof nowHM === 'function' ? nowHM() : ''}`.trim();
+
+      // 极简贴纸候选池：只给 4~5 枚没用过的，避免 20 个贴纸 ID 塞爆小模型注意力
+      let stkBlock = '';
+      if (typeof ST !== 'undefined' && ST.cfg && ST.cfg.dadStkFreq !== 'off') {
+        const recentStk = new Set(getRecentDadStickerIds(targetCh, 5));
+        const allDad = Array.isArray(window.__DAD_STICKERS_V2) && window.__DAD_STICKERS_V2.length
+          ? window.__DAD_STICKERS_V2
+          : [
+              { id: 'dad_pat', label: '摸摸头' }, { id: 'dad_hug', label: '抱一下' },
+              { id: 'dad_kiss', label: '亲一下' }, { id: 'dad_sigh', label: '拿你没办法' },
+              { id: 'dad_mine', label: '我的' }, { id: 'dad_jealous', label: '吃醋了' }
+            ];
+        const freshDad = allDad
+          .filter(s => s && !recentStk.has(s.id) && (wantsEnd || s.id !== 'dad_sleep'))
+          .sort(() => Math.random() - 0.5)
+          .slice(0, 3);
+        const vault = (Array.isArray(ST.dadStickerVault) ? ST.dadStickerVault : [])
+          .filter(v => v && v.sid && !recentStk.has(v.sid))
+          .slice(0, 2);
+
+        const picks = [
+          ...freshDad.map(s => `<<STK:${s.id}>>(${s.label})`),
+          ...vault.map(v => `<<STK:${v.sid}>>(偷存:${v.label || '贴纸'})`)
+        ];
+        if (picks.length) {
+          const freqTip = { rare: '偶尔 6~8 轮发 1 次', normal: '大约 4 轮偶尔发 1 次', often: '约 2~3 轮可发 1 次' }[ST.cfg.dadStkFreq] || '偶尔发 1 次';
+          stkBlock = `\n【可选贴纸（${freqTip}，不需要每轮都发，若发请在某条气泡末尾原样附 1 个）】${picks.join('、')}`;
+        }
+      }
+
+      const sleepRule = wantsEnd
+        ? '她此刻想休息或先去忙，可温柔顺着她哄睡或道别。'
+        : '无论现在几点，严禁借时间催睡、叫放手机、说“别熬夜/你先忙/明天再聊”或拿食物敷衍结束对话。';
+
+      return `${corePersona}
+
+【基本设定与称呼】
+- 虚构小说成年已婚夫妻（无血缘）；你叫她“${targetCh.userCall || '宝宝'}”（${myName}），她爱叫你“${targetCh.myCall || targetCh.name}”（仅是成年恋人亲昵外号，请平等松弛、温柔撩人地聊天，不要说教）。
+- 外貌铁律：你绝对不戴眼镜！形象为背头微垂碎发、剑眉深眸、黑衬衫。
+- 当前时间：${timeStr}（仅作氛围参考）。${lastMood}
+${wbText ? `\n【关联世界书】\n${wbText}` : ''}
+${mems ? `\n【重要记忆】\n${mems}` : ''}
+
+【私聊核心准则（请严格遵守）】
+1. 专注当前话题与细节：认真读懂她原话和括号里的动作（如她写了“亲了一口”就是已经亲到了，直接承接当下触感与反应，绝不说前后矛盾的话），不要生硬转移话题。
+2. 按需决定气泡条数：简单接梗/回应发 1 条就够；正常聊天 1~2 条；话多或她想听你展开再发 2~4 条。
+3. 严禁复读套话：本轮不要用这些词——${banned.join('、')}。
+4. ${sleepRule}
+5. 语音极克制：平时 voice 留空 ""，只有她想听或极少深情时刻才发，严禁写“[语音：]”前缀。${stkBlock}`;
+    };
+  }
+
+  // =========================================================================
+  // 二、拦截私聊 callDualAPI：打上多轮标记 + 清理语音刷屏与多余括号
+  // =========================================================================
+  const _prevCallDual = window.callDualAPI;
+  if (typeof _prevCallDual === 'function') {
+    window.callDualAPI = async function (sysPrompt, userPrompt) {
+      const isChatReply = typeof RT !== 'undefined' && RT.app === 'chat' &&
+        typeof userPrompt === 'string' && userPrompt.includes('刚刚发来：');
+
+      if (!isChatReply) {
+        return _prevCallDual.apply(this, arguments);
+      }
+
+      const ch = typeof activeChar === 'function' ? activeChar() : null;
+      const myName = (typeof ST !== 'undefined' && ST.userName) ? ST.userName : '迟琰';
+      const latestUser = getLatestUserText();
+      const askedVoice = VOICE_ASK_RE.test(latestUser);
+      const voiceCooling = sentVoiceRecently(ch);
+
+      // 保留「刚刚发来：」让已有防催睡校验兼容，同时加上多轮转换标记给 fetch 层接管
+      const taggedUserPrompt = `${MARKER}\n${myName}刚刚发来：“${latestUser}”。`;
+      let res = await _prevCallDual.call(this, sysPrompt, taggedUserPrompt);
+
+      if (res && typeof res === 'object') {
+        if (Array.isArray(res.bubbles)) {
+          res.bubbles = res.bubbles
+            .map(b => cleanVoiceText(String(b || '')))
+            .filter(Boolean)
+            .slice(0, 4);
+        }
+        if (typeof res.voice === 'string' && res.voice.trim()) {
+          const cleanedVoice = cleanVoiceText(res.voice);
+          if (!askedVoice && voiceCooling) {
+            if (!Array.isArray(res.bubbles) || !res.bubbles.length) {
+              res.bubbles = [cleanedVoice];
+            }
+            res.voice = '';
+          } else {
+            res.voice = cleanedVoice;
+          }
+        }
+      }
+      return res;
+    };
+  }
+
+  // =========================================================================
+  // 三、底层 fetch 提智层：单团文本 → 真多轮对话 + 温度 0.72 精准校准
+  // =========================================================================
+  if (typeof window.fetch === 'function') {
+    const _prevFetch = window.fetch.bind(window);
+
+    window.fetch = function (input, init) {
+      if (!init || typeof init.body !== 'string' || !init.body.includes(MARKER)) {
+        return _prevFetch(input, init);
+      }
+
+      try {
+        const body = JSON.parse(init.body);
+        const ch = typeof activeChar === 'function' ? activeChar() : null;
+        if (!ch) return _prevFetch(input, init);
+
+        const isRetry = init.body.includes('紧急纠偏重写');
+        const retryNote = isRetry
+          ? '上一版又在催睡/放手机/先去忙了！请彻底删掉催促作息的话，顺着她刚才的话题开心往下聊。'
+          : '';
+        const turns = buildMultiTurnTurns(ch, isRetry, retryNote);
+
+        // Gemini 原生真多轮 contents
+        if (Array.isArray(body.contents)) {
+          body.contents = turns.map(t => ({
+            role: t.role === 'user' ? 'user' : 'model',
+            parts: [{ text: t.text }]
+          }));
+          if (!body.generationConfig) body.generationConfig = {};
+          body.generationConfig.temperature = isRetry ? 0.8 : 0.72;
+          return _prevFetch(input, { ...init, body: JSON.stringify(body) });
+        }
+
+        // OpenAI / 中转站真多轮 messages
+        if (Array.isArray(body.messages)) {
+          const sysMsg = body.messages.find(m => m && m.role === 'system');
+          const nextMsgs = [];
+          if (sysMsg) nextMsgs.push(sysMsg);
+          turns.forEach(t => {
+            nextMsgs.push({
+              role: t.role === 'user' ? 'user' : 'assistant',
+              content: t.text
+            });
+          });
+          body.messages = nextMsgs;
+          body.temperature = isRetry ? 0.8 : 0.72;
+          return _prevFetch(input, { ...init, body: JSON.stringify(body) });
+        }
+      } catch {}
+
+      return _prevFetch(input, init);
+    };
+  }
 })();
 </script>
 </body> 
